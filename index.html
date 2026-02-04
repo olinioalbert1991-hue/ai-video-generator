@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ultimate AI Video Editor Prototype</title>
+<script src="https://unpkg.com/@ffmpeg/ffmpeg@0.11.6/dist/ffmpeg.min.js"></script>
+<style>
+body { font-family: Arial, sans-serif; background: #f5f5f5; margin:0; padding:0; }
+header { background:#4a90e2; color:white; padding:1em; text-align:center; }
+.container { padding:20px; max-width:1000px; margin:auto; }
+.section { background:white; padding:20px; margin-bottom:20px; border-radius:10px; box-shadow:0 2px 10px rgba(0,0,0,0.1); }
+input[type="file"], textarea, input[type="number"], input[type="text"] { width:100%; margin-bottom:10px; padding:10px; border-radius:5px; border:1px solid #ccc; }
+button { background:#4a90e2; color:white; border:none; padding:10px 20px; border-radius:5px; cursor:pointer; margin-top:10px; }
+button:hover { background:#357ABD; }
+video, img { width:100%; margin-top:20px; border-radius:10px; }
+.timeline { display:flex; gap:10px; overflow-x:auto; margin-top:10px; border-top:1px solid #ccc; padding-top:10px; }
+.timeline-item { position:relative; display:inline-block; cursor:grab; }
+.timeline-item.dragging { opacity:0.5; }
+.timeline-item img { width:120px; height:120px; object-fit:cover; border:2px solid transparent; border-radius:5px; }
+.timeline-item input { width:50px; position:absolute; bottom:5px; left:5px; font-size:12px; }
+.timeline-item button { position:absolute; top:5px; right:5px; font-size:12px; padding:2px 5px; background:red; color:white; border:none; border-radius:3px; cursor:pointer; }
+.timeline-item .overlay { position:absolute; bottom:5px; right:5px; background:rgba(0,0,0,0.6); color:white; font-size:10px; padding:1px 3px; border-radius:2px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Ultimate AI Video Editor Prototype</h1>
+</header>
+
+<div class="container">
+
+  <!-- TEXT TO VIDEO -->
+  <div class="section">
+    <h2>Text to Video (API Fallback)</h2>
+    <textarea id="textPrompt" rows="3" placeholder="Enter prompt for video scenes..."></textarea>
+    <input type="number" id="sceneCount" placeholder="Number of scenes" value="3" min="1" max="10">
+    <button onclick="textToVideo()">Generate Scenes</button>
+    <div class="timeline" id="timeline"></div>
+    <input type="file" id="bgMusic" accept="audio/*">
+    <button onclick="exportVideo()">Export Video with Transitions & Music</button>
+    <video id="videoPreview" controls></video>
+  </div>
+
+  <!-- IMAGE TO VIDEO -->
+  <div class="section">
+    <h2>Image to Video</h2>
+    <input type="file" id="imageFiles" multiple accept="image/*">
+    <input type="number" id="imageDuration" placeholder="Seconds per image" value="1" min="1" max="10">
+    <button onclick="imageToVideo()">Generate Video</button>
+    <video id="imageVideoPreview" controls></video>
+  </div>
+
+</div>
+
+<script>
+const { createFFmpeg, fetchFile } = FFmpeg;
+const ffmpeg = createFFmpeg({ log:true });
+let scenes = []; // {blob,duration,text}
+
+// ---------- API FALLBACK IMAGE ----------
+async function generateAIImage(prompt){
+  const url=`https://via.placeholder.com/512x512.png?text=${encodeURIComponent(prompt)}`;
+  const res=await fetch(url);
+  return await res.blob();
+}
+
+// ---------- TIMELINE UI ----------
+const timelineDiv=document.getElementById('timeline');
+
+function renderTimeline(){
+  timelineDiv.innerHTML='';
+  scenes.forEach((scene,index)=>{
+    const item=document.createElement('div');
+    item.className='timeline-item';
+    item.draggable=true;
+    item.innerHTML=`
+      <img src="${URL.createObjectURL(scene.blob)}" title="${scene.text}">
+      <input type="number" value="${scene.duration}" min="1" onchange="updateDuration(${index},this.value)">
+      <button onclick="removeScene(${index})">x</button>
+      <div class="overlay">${scene.text.substring(0,15)}</div>
+    `;
+    // Drag & Drop
+    item.addEventListener('dragstart',(e)=>{item.classList.add('dragging'); e.dataTransfer.setData('text/plain',index);});
+    item.addEventListener('dragend',()=>{item.classList.remove('dragging');});
+    item.addEventListener('dragover',(e)=>{e.preventDefault();});
+    item.addEventListener('drop',(e)=>{
+      e.preventDefault();
+      const fromIndex=parseInt(e.dataTransfer.getData('text/plain'));
+      const toIndex=index;
+      const [moved]=scenes.splice(fromIndex,1);
+      scenes.splice(toIndex,0,moved);
+      renderTimeline();
+    });
+
+    timelineDiv.appendChild(item);
+  });
+}
+
+function updateDuration(index,value){scenes[index].duration=parseInt(value);}
+function removeScene(index){scenes.splice(index,1); renderTimeline();}
+
+// ---------- TEXT TO VIDEO ----------
+async function textToVideo(){
+  const prompt=document.getElementById('textPrompt').value.trim();
+  const count=parseInt(document.getElementById('sceneCount').value);
+  if(!prompt||!count) return alert('Enter prompt and scene count!');
+  scenes=[];
+  renderTimeline();
+  for(let i=0;i<count;i++){
+    const scenePrompt=`${prompt} (scene ${i+1})`;
+    const blob=await generateAIImage(scenePrompt);
+    scenes.push({blob,duration:1,text:scenePrompt});
+    renderTimeline();
+  }
+}
+
+// ---------- IMAGE TO VIDEO ----------
+async function imageToVideo(){
+  const files=document.getElementById('imageFiles').files;
+  const duration=parseInt(document.getElementById('imageDuration').value);
+  if(!files.length) return alert('Upload images!');
+  if(!duration||duration<1) return alert('Set duration!');
+  scenes=[];
+  for(let f of files) scenes.push({blob:f,duration:duration,text:''});
+  renderTimeline();
+  await exportScenesToVideo(document.getElementById('imageVideoPreview'));
+}
+
+// ---------- EXPORT VIDEO ----------
+async function exportVideo(){
+  await exportScenesToVideo(document.getElementById('videoPreview'));
+}
+
+async function exportScenesToVideo(videoEl){
+  const musicFile=document.getElementById('bgMusic').files[0];
+  await ffmpeg.load();
+
+  for(let i=0;i<scenes.length;i++){
+    ffmpeg.FS('writeFile',`img${i}.png`,await fetchFile(scenes[i].blob));
+  }
+
+  let inputTxt='';
+  scenes.forEach((s,i)=>{inputTxt+=`file 'img${i}.png'\nduration ${s.duration}\n`;});
+  inputTxt+=`file 'img${scenes.length-1}.png'\n`;
+  ffmpeg.FS('writeFile','input.txt',inputTxt);
+
+  const outputName='output.mp4';
+
+  const ffmpegArgs=['-f','concat','-safe','0','-i','input.txt','-pix_fmt','yuv420p'];
+
+  if(musicFile){
+    ffmpeg.FS('writeFile','music.mp3',await fetchFile(musicFile));
+    ffmpegArgs.push('-i','music.mp3','-shortest');
+  }
+
+  ffmpegArgs.push(outputName);
+
+  await ffmpeg.run(...ffmpegArgs);
+
+  const data=ffmpeg.FS('readFile',outputName);
+  videoEl.src=URL.createObjectURL(new Blob([data.buffer],{type:'video/mp4'}));
+  videoEl.load();
+}
+</script>
+
+</body>
+</html>
